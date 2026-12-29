@@ -5,10 +5,13 @@ import csv
 import io
 import json
 import random
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
 
 import cv2
@@ -28,6 +31,8 @@ OPEN_IMAGES_BOXES = {
   "test": f"{OPEN_IMAGES}/v5/test-annotations-bbox.csv",
 }
 LONGEST = 1920
+# With the growing pauses in between about a minute.
+ATTEMPTS = 6
 FOLDERS = {"train": "train", "val": "validation", "test": "test"}
 PLATE = "/m/01jfm_"
 # What a webcam sees and the old model took for plates: faces, shirts, posters, books, keyboards.
@@ -44,6 +49,27 @@ def fetch(url: str, target: Path) -> Path:
     urllib.request.urlretrieve(url, partial)
     partial.rename(target)
   return target
+
+
+def load_picture(url: str, target: Path) -> bool:
+  """False when the server does not have the picture. Other errors are tried again, a short outage must not cost
+  thousands of pictures, and raised in the end."""
+  for attempt in range(ATTEMPTS):
+    try:
+      with urllib.request.urlopen(url, timeout=20) as response:
+        data = response.read()
+      partial = target.with_suffix(".part")
+      partial.write_bytes(data)
+      partial.rename(target)
+      return True
+    except urllib.error.HTTPError as error:
+      if error.code in (403, 404):
+        return False
+      problem: Exception = error
+    except (OSError, HTTPException) as error:
+      problem = error
+    time.sleep(2**attempt)
+  raise ConnectionError(f"{url}: {problem}")
 
 
 def open_images_labels(name: str) -> tuple[dict[str, list[list[float]]], list[str]]:
@@ -81,25 +107,40 @@ def open_images(name: str, plate_pictures: int, empty_pictures: int) -> list[dic
   folder = RAW / "open-images" / name
   folder.mkdir(parents=True, exist_ok=True)
 
+  failed: list[str] = []
+
   def load(image: str) -> dict | None:
     path = folder / f"{image}.jpg"
     try:
-      if not path.exists():
-        with urllib.request.urlopen(f"{OPEN_IMAGES_PICTURES}/{FOLDERS[name]}/{image}.jpg", timeout=30) as response:
-          path.write_bytes(response.read())
-      height, width = cv2.imread(str(path)).shape[:2]
-    except (OSError, AttributeError):
-      # Some pictures are gone; a broken file is loaded again the next time.
-      path.unlink(missing_ok=True)
+      if not path.exists() and not load_picture(f"{OPEN_IMAGES_PICTURES}/{FOLDERS[name]}/{image}.jpg", path):
+        return None
+    except ConnectionError as error:
+      failed.append(str(error))
       return None
+    picture = cv2.imread(str(path))
+    if picture is None:
+      path.unlink()
+      failed.append(f"{path.name} is damaged")
+      return None
+    height, width = picture.shape[:2]
     entry = {"image": str(path), "source": "open-images", "plates": [], "ignored": []}
     for x1, y1, x2, y2, group in plates.get(image, []):
       entry["ignored" if group else "plates"].append([x1 * width, y1 * height, x2 * width, y2 * height])
     return entry
 
-  print(f"loading {len(wanted)} Open Images pictures ({name})")
-  with ThreadPoolExecutor(32) as pool:
-    return [entry for entry in pool.map(load, wanted) if entry]
+  print(f"loading {len(wanted)} Open Images pictures ({name})", flush=True)
+  entries = []
+  with ThreadPoolExecutor(48) as pool:
+    for index, entry in enumerate(pool.map(load, wanted), 1):
+      if entry:
+        entries.append(entry)
+      if index % 1000 == 0:
+        print(f"  {index} of {len(wanted)}, {len(failed)} failed", flush=True)
+  gone = len(wanted) - len(entries) - len(failed)
+  print(f"  {len(entries)} loaded, {gone} no longer exist, {len(failed)} failed", flush=True)
+  if failed:
+    raise SystemExit(f"{len(failed)} pictures are missing, for example {failed[0]}\nrun `prepare` again, it loads only those")
+  return entries
 
 
 def uc3m() -> dict[str, list[dict]]:

@@ -144,3 +144,43 @@ def test_saving_changes_only_the_weights(tmp_path: Path):
   assert [tensor.dims for tensor in old.graph.initializer] == [tensor.dims for tensor in new.graph.initializer]
   again = PlateNetwork(tmp_path / "new.onnx")
   assert all(torch.equal(a, b) for a, b in zip(network.parameters(), again.parameters(), strict=True))
+
+
+class Answer:
+  def __init__(self, data: bytes) -> None:
+    self.data = data
+
+  def __enter__(self):
+    return self
+
+  def __exit__(self, *_):
+    return None
+
+  def read(self) -> bytes:
+    return self.data
+
+
+def test_an_outage_is_tried_again_and_a_missing_picture_is_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+  from urllib.error import HTTPError, URLError
+
+  from plate_model import download
+
+  answers: list = []
+
+  def urlopen(*_, **__):
+    answer = answers.pop(0)
+    if isinstance(answer, Exception):
+      raise answer
+    return Answer(answer)
+
+  monkeypatch.setattr(download.urllib.request, "urlopen", urlopen)
+  monkeypatch.setattr(download.time, "sleep", lambda _: None)
+  target = tmp_path / "picture.jpg"
+  answers += [URLError("no name resolution"), TimeoutError(), b"picture"]
+  assert download.load_picture("url", target) and target.read_bytes() == b"picture"
+  answers += [HTTPError("url", 404, "", None, None)]
+  assert not download.load_picture("url", tmp_path / "gone.jpg") and not answers
+  answers += [URLError("no name resolution")] * download.ATTEMPTS
+  with pytest.raises(ConnectionError):
+    download.load_picture("url", tmp_path / "failed.jpg")
+  assert [path.name for path in tmp_path.iterdir()] == ["picture.jpg"]
