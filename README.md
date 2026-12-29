@@ -4,6 +4,8 @@ Trains the license plate detector of the [Streambot webcam filter](https://githu
 
 The training continues from the model in use, `yolo-v9-t-640-license-plates-end2end`. Its structure is proven to run completely on the XDNA1 NPU, so only the weights change. The backend needs no changes for a new model.
 
+**The trained model is in [`weights`](weights/README.md)**, with its results, limits and sources.
+
 The goals: fewer false hits in webcam pictures (faces, shirts, posters, dark and noisy rooms), and plates that are found from far away up to very close.
 
 ## What you need
@@ -54,7 +56,7 @@ Every line in `data/sets/train.jsonl` is one picture, with boxes as left, top, r
 {"image": "/path/picture.jpg", "source": "own", "plates": [[410, 520, 590, 560]], "ignored": []}
 ```
 
-The most useful ones are pictures of your own webcam in which something was wrongly taken for a plate, with `"plates": []`. `prepare` writes the file again, so keep a copy of your lines. Pictures and models are not part of this repository.
+The most useful ones are pictures of your own webcam in which something was wrongly taken for a plate, with `"plates": []`. `prepare` writes the file again, so keep a copy of your lines. The pictures are not part of this repository.
 
 ## Pictures and licenses
 

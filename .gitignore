@@ -4,5 +4,6 @@ data/
 runs/
 models/
 *.onnx
+!weights/**/*.onnx
 *.pt
 quantized_info.csv
