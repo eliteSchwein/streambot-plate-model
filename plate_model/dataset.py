@@ -11,7 +11,7 @@ from .synthetic import paste_plate
 
 SIZE = 640
 FILL = 114
-SMALLEST, LARGEST = 14, 600
+SMALLEST, LARGEST = 8, 600
 MIN_CONTRAST = 4
 
 
@@ -93,12 +93,14 @@ def _visible(canvas: np.ndarray, box: np.ndarray) -> bool:
 
 
 class TrainingPictures(Dataset):
-  """One epoch has as many pictures as the list. A third of them show no plate."""
+  """One epoch has as many pictures as the list. A third of them show no plate, half of these from `hard`: the ones in
+  which the model wrongly saw a plate."""
 
   def __init__(self, entries: list[dict], synthetic: float = 0.3) -> None:
     self.with_plates = [entry for entry in entries if entry["plates"]]
     self.empty = [entry for entry in entries if not entry["plates"] and not entry["ignored"]]
     self.count, self.synthetic, self.epoch = len(entries), synthetic, 0
+    self.hard: list[dict] = []
 
   def __len__(self) -> int:
     return self.count
@@ -107,6 +109,8 @@ class TrainingPictures(Dataset):
     """The picture, its plates and the areas that say nothing."""
     choice, noise = random.Random(seed), np.random.default_rng(seed)
     source = self.empty if self.empty and choice.random() < 0.4 else self.with_plates
+    if source is self.empty and self.hard and choice.random() < 0.5:
+      source = self.hard
     entry = choice.choice(source)
     image = cv2.imread(entry["image"])
     part, left, top = _crop(image, entry["plates"], choice)
@@ -120,7 +124,7 @@ class TrainingPictures(Dataset):
       share = size.prod() / max((box[2:] - box[:2]).prod(), 1e-6)
       if share <= 0:
         continue
-      clear = share >= 0.35 and size[0] >= 8 and size[1] >= 4
+      clear = share >= 0.35 and size[0] >= 7 and size[1] >= 3
       (plates if clear else ignored).append(seen)
     if choice.random() < self.synthetic:
       width = math.exp(choice.uniform(math.log(24), math.log(LARGEST)))

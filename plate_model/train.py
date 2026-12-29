@@ -10,10 +10,13 @@ from torch.utils.data import DataLoader
 
 from .dataset import TrainingPictures, collate
 from .download import read_set
-from .evaluate import load, measure, predict_torch, show
+from .evaluate import load, measure, predict_torch, show, wrongly_found
 from .loss import detection_loss
 from .network import PlateNetwork
 from .paths import BASE_MODEL, RUNS
+
+# Rounds after which the pictures with false hits are searched again.
+HARD_EVERY = 8
 
 
 class Average:
@@ -74,6 +77,9 @@ def train(name: str, epochs: int, batch: int, rate: float, workers: int, resume:
     print(show("before the training", report), flush=True)
   for epoch in range(start, epochs):
     pictures.epoch = epoch
+    if epoch % HARD_EVERY == 0 or not pictures.hard:
+      pictures.hard = wrongly_found(average.network, pictures.empty)
+      print(f"  {len(pictures.hard)} of {len(pictures.empty)} pictures without a plate cause false hits", flush=True)
     began, total = time.monotonic(), torch.zeros(3, device="cuda")
     for images, plates, ignored in loader:
       images = images.cuda(non_blocking=True).to(memory_format=torch.channels_last).float() / 255

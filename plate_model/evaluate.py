@@ -87,6 +87,17 @@ def predict_torch(network: torch.nn.Module, pictures: list[Picture], batch: int 
   return results
 
 
+def wrongly_found(network: torch.nn.Module, entries: list[dict], threshold: float = 0.3) -> list[dict]:
+  """The pictures without plates in which the model sees one, in normal or in dark light."""
+  hard = []
+  for start in range(0, len(entries), 512):
+    part = entries[start:start + 512]
+    normal, dark = (predict_torch(network, load(part, light)) for light in (False, True))
+    hard += [entry for entry, *found in zip(part, normal, dark, strict=True)
+             if any(len(boxes) and boxes[:, 4].max() >= threshold for boxes in found)]
+  return hard
+
+
 def predict_onnx(path: Path, pictures: list[Picture]) -> list[np.ndarray]:
   """The complete model and the ones for the NPU, which end before the boxes."""
   options = onnxruntime.SessionOptions()

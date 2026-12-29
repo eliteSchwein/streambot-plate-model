@@ -1,6 +1,7 @@
 import random
 from pathlib import Path
 
+import cv2
 import numpy as np
 import onnxruntime
 import pytest
@@ -78,9 +79,11 @@ def test_synthetic_plates_are_where_their_box_is():
 
 
 def test_training_pictures_keep_boxes_inside(tmp_path: Path):
-  import cv2
   path = tmp_path / "picture.jpg"
-  cv2.imwrite(str(path), np.full((700, 1000, 3), 120, np.uint8))
+  image = np.full((700, 1000, 3), 120, np.uint8)
+  image[300:330, 400:520] = 230
+  cv2.putText(image, "AB 123", (402, 324), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 2)
+  cv2.imwrite(str(path), image)
   entries = [
     {"image": str(path), "source": "test", "plates": [[400, 300, 520, 330]], "ignored": []},
     {"image": str(path), "source": "test", "plates": [], "ignored": []},
@@ -97,7 +100,6 @@ def test_training_pictures_keep_boxes_inside(tmp_path: Path):
 
 
 def test_measure_counts_found_and_false_hits(tmp_path: Path):
-  import cv2
   path = tmp_path / "picture.png"
   cv2.imwrite(str(path), np.zeros((640, 640, 3), np.uint8))
   entry = {"image": str(path), "source": "test", "ignored": []}
@@ -198,3 +200,19 @@ def test_an_invisible_plate_is_not_trained():
   assert _visible(image, box)
   noise = np.random.default_rng(1).normal(0, 3, image.shape)
   assert not _visible(np.clip(image * 0.02 + noise, 0, 255).astype(np.uint8), box)
+
+
+def test_pictures_with_false_hits_are_shown_more_often(tmp_path: Path):
+  from plate_model.dataset import TrainingPictures
+
+  entries = []
+  for index in range(20):
+    # The brightness tells which picture was used.
+    cv2.imwrite(str(tmp_path / f"{index}.png"), np.full((640, 640, 3), 200 if index == 0 else 40, np.uint8))
+    entries.append({"image": str(tmp_path / f"{index}.png"), "plates": [], "ignored": []})
+  pictures = TrainingPictures(entries, synthetic=0)
+  pictures.with_plates = pictures.empty
+  seen = lambda: sum(pictures.sample(seed)[0].max() > 180 for seed in range(100))  # noqa: E731
+  before = seen()
+  pictures.hard = entries[:1]
+  assert seen() > before + 5
