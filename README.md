@@ -28,7 +28,7 @@ uv run plate-model train --name test --epochs 3 --batch 16
 uv run plate-model prepare                 # once: loads about 25000 pictures
 uv run plate-model preview                 # optional: runs/preview.jpg shows training pictures with their boxes
 uv run plate-model train --name eu1        # shows the time left after each round; go on after a stop with --resume
-uv run plate-model export --name eu1       # models/eu1/plate_640_xdna_xint8.onnx, takes some minutes
+uv run plate-model export --name eu1       # models/eu1/plate_640_xdna_xint8.onnx, takes about 7 minutes
 uv run plate-model compare --name eu1      # the model in use and the new one, on pictures neither was trained with here
 ```
 
