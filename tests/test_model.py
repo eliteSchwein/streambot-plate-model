@@ -177,10 +177,24 @@ def test_an_outage_is_tried_again_and_a_missing_picture_is_not(tmp_path: Path, m
   monkeypatch.setattr(download.time, "sleep", lambda _: None)
   target = tmp_path / "picture.jpg"
   answers += [URLError("no name resolution"), TimeoutError(), b"picture"]
-  assert download.load_picture("url", target) and target.read_bytes() == b"picture"
+  assert download.load_picture("http://server/picture", target) and target.read_bytes() == b"picture"
   answers += [HTTPError("url", 404, "", None, None)]
-  assert not download.load_picture("url", tmp_path / "gone.jpg") and not answers
+  assert not download.load_picture("http://server/picture", tmp_path / "gone.jpg") and not answers
+  answers += [HTTPError("url", 429, "", {"Retry-After": "600"}, None)]
+  with pytest.raises(download.TooManyRequests, match="600"):
+    download.load_picture("http://server/picture", tmp_path / "later.jpg")
   answers += [URLError("no name resolution")] * download.ATTEMPTS
   with pytest.raises(ConnectionError):
-    download.load_picture("url", tmp_path / "failed.jpg")
+    download.load_picture("http://server/picture", tmp_path / "failed.jpg")
   assert [path.name for path in tmp_path.iterdir()] == ["picture.jpg"]
+
+
+def test_an_invisible_plate_is_not_trained():
+  from plate_model.dataset import _visible
+
+  choice = random.Random(2)
+  image = np.full((640, 640, 3), 90, np.uint8)
+  box = np.array(paste_plate(image, 200, choice))
+  assert _visible(image, box)
+  noise = np.random.default_rng(1).normal(0, 3, image.shape)
+  assert not _visible(np.clip(image * 0.02 + noise, 0, 255).astype(np.uint8), box)

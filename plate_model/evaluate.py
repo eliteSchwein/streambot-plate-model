@@ -1,5 +1,7 @@
 """Measures models on pictures they were not trained with, with the numbers that matter for the blur: how many plates
 are found, and how often something else is blurred."""
+import math
+import random
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -10,6 +12,7 @@ import torch
 
 from .dataset import letterbox, move, tensor
 from .network import cells, decode, flatten
+from .synthetic import paste_plate, real_crops
 
 LOWEST = 0.05
 MATCH = 0.4
@@ -50,13 +53,27 @@ class Picture:
     if dark:
       grain = np.random.default_rng(len(entry["image"]) + image.shape[1]).normal(0, 9, (320, 320, 3)).astype(np.float32)
       canvas = np.clip(canvas * 0.45 + cv2.resize(grain, (640, 640)), 0, 255).astype(np.uint8)
-    self.canvas = canvas
+    self.canvas, self.ratio, self.x, self.y = canvas, ratio, x, y
     self.plates, self.ignored = move(entry["plates"], ratio, x, y), move(entry["ignored"], ratio, x, y)
 
 
 def load(entries: list[dict], dark: bool = False) -> list[Picture]:
   with ThreadPoolExecutor(8) as pool:
     return list(pool.map(lambda entry: Picture(entry, dark), entries))
+
+
+def german_pictures(entries: list[dict]) -> list[Picture]:
+  """Pictures without plates, with a photo of a German plate that the training does not use."""
+  crops = real_crops(test=True)
+  pictures = load([entry for entry in entries if not entry["plates"] and not entry["ignored"]])
+  for index, picture in enumerate(pictures):
+    choice = random.Random(index)
+    width = math.exp(choice.uniform(math.log(24), math.log(560)))
+    area = picture.canvas[picture.y:640 - picture.y, picture.x:640 - picture.x]
+    box = paste_plate(area, width, choice, choice.choice(crops))
+    if box:
+      picture.plates = np.array([box], np.float32) + np.array([picture.x, picture.y] * 2, np.float32)
+  return [picture for picture in pictures if len(picture.plates)]
 
 
 @torch.no_grad()

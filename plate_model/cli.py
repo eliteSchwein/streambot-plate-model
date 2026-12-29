@@ -7,11 +7,13 @@ def main() -> None:
   commands = parser.add_subparsers(dest="command", required=True)
   prepare = commands.add_parser("prepare", help="load the pictures and the model to start from")
   prepare.add_argument("--small", action="store_true", help="a few hundred pictures, only to try everything out")
+  prepare.add_argument("--german-cars", type=int, default=0, metavar="N",
+                       help="also N pictures of cars in Germany from Wikimedia Commons, about 40 per minute")
   training = commands.add_parser("train", help="continue the training of the model in use")
   training.add_argument("--name", default="plates")
   training.add_argument("--epochs", type=int, default=40)
   training.add_argument("--batch", type=int, default=32)
-  training.add_argument("--rate", type=float, default=2e-4)
+  training.add_argument("--rate", type=float, default=1e-4)
   training.add_argument("--workers", type=int, default=12)
   training.add_argument("--resume", action="store_true")
   training.add_argument("--threshold", type=float, default=0.5)
@@ -30,7 +32,7 @@ def main() -> None:
   match options.command:
     case "prepare":
       from .download import prepare as run
-      run(options.small)
+      run(options.small, options.german_cars)
     case "train":
       from .train import train
       best = train(
@@ -50,15 +52,19 @@ def _compare(models: list[Path], name: str, threshold: float, limit: int) -> Non
   import random
 
   from .download import read_set
-  from .evaluate import load, measure, predict_onnx, show
+  from .evaluate import german_pictures, load, measure, predict_onnx, show
   from .paths import MODELS, backend
 
   models = models or [backend() / "meta/webcam/plate_640_xdna_xint8.onnx", MODELS / name / "plate_640_xdna_xint8.onnx"]
   entries = read_set("test")
   random.Random(1).shuffle(entries)
-  for dark in (False, True):
-    pictures = load(entries[:limit], dark)
-    print("dark pictures with noise" if dark else "normal pictures")
+  sets = {
+    "normal pictures": load(entries[:limit]),
+    "dark pictures with noise": load(entries[:limit], True),
+    "German plates put into other pictures": german_pictures(entries[:limit]),
+  }
+  for title, pictures in sets.items():
+    print(f"{title} ({len(pictures)})")
     for model in models:
       print(show(f"  {model.parent.name}/{model.name}", measure(pictures, predict_onnx(model, pictures), threshold)), flush=True)
 

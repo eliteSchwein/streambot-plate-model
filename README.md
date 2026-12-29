@@ -25,16 +25,18 @@ uv run plate-model train --name test --epochs 3 --batch 16
 ## Train
 
 ```sh
-uv run plate-model prepare                 # once: loads about 25000 pictures
+uv run plate-model prepare                 # once: loads about 20000 pictures
 uv run plate-model preview                 # optional: runs/preview.jpg shows training pictures with their boxes
 uv run plate-model train --name eu1        # shows the time left after each round; go on after a stop with --resume
 uv run plate-model export --name eu1       # models/eu1/plate_640_xdna_xint8.onnx, takes about 7 minutes
 uv run plate-model compare --name eu1      # the model in use and the new one, on pictures neither was trained with here
 ```
 
-`compare` shows for normal and for dark pictures how many plates are found, by their width in the 640 pixel input, and how many false hits there are per picture without a plate. Take a new model only if it is better in both. The old model may have seen some of the test pictures in its own training, which is unknown.
+`compare` shows for normal pictures, dark pictures and German plates put into other pictures how many plates are found, by their width in the 640 pixel input, and how many false hits there are per picture without a plate. Take a new model only if it is better in all three. The old model may have seen some of the test pictures in its own training, which is unknown.
 
-If the GPU runs out of memory, for example next to a game or a local language model, use `--batch 16 --rate 1e-4`.
+`prepare --german-cars 1000` also loads pictures of cars in Germany from Wikimedia Commons, slowly because the server blocks fast downloads. They have no labels: the model to start from marks the plates, and `credits/commons.csv` lists the authors, who must be named when a model trained with them is published.
+
+If the GPU runs out of memory, for example next to a game or a local language model, use `--batch 16 --rate 5e-5`.
 
 ## Use it on the laptop
 
@@ -60,7 +62,9 @@ The most useful ones are pictures of your own webcam in which something was wron
 | --- | --- | --- |
 | [Open Images V7](https://storage.googleapis.com/openimages/web/index.html) | plates of all countries; faces, shirts, posters, books and keyboards as pictures without plates | boxes CC BY 4.0, pictures listed as CC BY 2.0 |
 | [UC3M-LP](https://github.com/ramajoballester/UC3M-LP) ([Zenodo](https://zenodo.org/records/17152029)) | Spanish plates | CC BY 4.0 |
-| drawn by `synthetic.py` | plates of other EU countries and very large ones | - |
+| [EU License Plates Images](https://zenodo.org/records/3967850) | photos of 53 plates, 51 of them German, put into other pictures; every fifth one is only used to measure | CC BY 4.0 |
+| [Wikimedia Commons](https://commons.wikimedia.org/wiki/Category:Automobiles_in_Germany) | only with `--german-cars`: cars in Germany | CC0, public domain or CC BY |
+| drawn by `synthetic.py` | plates of Germany and other EU countries, also very large ones | - |
 | [open-image-models](https://github.com/ankandrew/open-image-models) | the model the training starts from | MIT |
 
 Name these sources when you publish a model.

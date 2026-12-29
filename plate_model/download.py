@@ -2,11 +2,15 @@
 
 Every line is {"image": path, "source": name, "plates": [[x1, y1, x2, y2], ...], "ignored": [...]} in pixels."""
 import csv
+import hashlib
+import html
 import io
 import json
 import random
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from collections import defaultdict
@@ -17,7 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .paths import BASE_MODEL, RAW, SETS
+from .paths import BASE_MODEL, CREDITS, GERMAN_CROPS, RAW, SETS
 
 BASE_URL = (
   "https://github.com/ankandrew/open-image-models/releases/download/assets/yolo-v9-t-640-license-plates-end2end.onnx"
@@ -30,6 +34,20 @@ OPEN_IMAGES_BOXES = {
   "val": f"{OPEN_IMAGES}/v5/validation-annotations-bbox.csv",
   "test": f"{OPEN_IMAGES}/v5/test-annotations-bbox.csv",
 }
+GERMAN_CROPS_URL = "https://zenodo.org/api/records/3967850/files/eu-license-plates-0.0.1.zip/content"
+COMMONS = "https://commons.wikimedia.org/w/api.php"
+# Licenses that only ask for the name of the author. `credits/commons.csv` lists all pictures.
+COMMONS_SEARCHES = (
+  'deepcat:"License plates of Germany" haslicense:attribution filetype:bitmap',
+  'deepcat:"Automobiles in Germany" haslicense:unrestricted filetype:bitmap',
+  'deepcat:"Automobiles in Germany" haslicense:attribution filetype:bitmap',
+)
+FREE_LICENSE = re.compile(r"(CC0.*|Public domain|CC BY \d\.\d( \w\w)?)")
+# The confidence of the model to start from: it is right with nearly all of these.
+SURE = 0.6
+AGENT = {"User-Agent": "streambot-plate-model/0.1 (training pictures)"}
+# Seconds between two pictures; Wikimedia blocks faster downloads.
+COMMONS_PAUSE = 1.5
 LONGEST = 1920
 # With the growing pauses in between about a minute.
 ATTEMPTS = 6
@@ -51,12 +69,17 @@ def fetch(url: str, target: Path) -> Path:
   return target
 
 
+class TooManyRequests(Exception):
+  def __init__(self, seconds: int) -> None:
+    super().__init__(f"the server asks for a pause of {seconds} seconds")
+
+
 def load_picture(url: str, target: Path) -> bool:
   """False when the server does not have the picture. Other errors are tried again, a short outage must not cost
   thousands of pictures, and raised in the end."""
   for attempt in range(ATTEMPTS):
     try:
-      with urllib.request.urlopen(url, timeout=20) as response:
+      with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=20) as response:
         data = response.read()
       partial = target.with_suffix(".part")
       partial.write_bytes(data)
@@ -65,6 +88,9 @@ def load_picture(url: str, target: Path) -> bool:
     except urllib.error.HTTPError as error:
       if error.code in (403, 404):
         return False
+      if error.code == 429:
+        # The server wants fewer requests: stop, and do not try again before the time it asks for.
+        raise TooManyRequests(int(error.headers.get("Retry-After") or 600)) from error
       problem: Exception = error
     except (OSError, HTTPException) as error:
       problem = error
@@ -181,16 +207,109 @@ def uc3m() -> dict[str, list[dict]]:
   return sets
 
 
-def prepare(small: bool = False) -> None:
-  """`small` loads a few hundred pictures to try the training out."""
+def german_crops() -> None:
+  """Photos of single plates, most of them German. `synthetic.py` puts them into other pictures."""
+  if GERMAN_CROPS.exists():
+    return
+  partial = RAW / "eu-crops.part"
+  with zipfile.ZipFile(fetch(GERMAN_CROPS_URL, RAW / "eu-crops.zip")) as archive:
+    archive.extractall(partial)
+  partial.rename(GERMAN_CROPS)
+
+
+def _commons_files(count: int) -> list[dict]:
+  """Title, address of a smaller version, author and license."""
+  cache = RAW / "commons.json"
+  if cache.exists():
+    return json.loads(cache.read_text())[:count]
+  files: dict[str, dict] = {}
+  for number, search in enumerate(COMMONS_SEARCHES, 1):
+    following: dict = {}
+    while len(files) < count * number // len(COMMONS_SEARCHES):
+      query = {
+        "action": "query", "format": "json", "generator": "search", "gsrsearch": search, "gsrnamespace": 6, "gsrlimit": 50,
+        # Sorted by title, whole museums come first, with cars without plates.
+        "gsrsort": "random",
+        "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 1280,
+        "iiextmetadatafilter": "LicenseShortName|Artist", **following,
+      }
+      target = RAW / "commons-page.json"
+      if not load_picture(f"{COMMONS}?{urllib.parse.urlencode(query)}", target):
+        raise SystemExit("Wikimedia Commons refuses the search")
+      page = json.loads(target.read_text())
+      for file in page.get("query", {}).get("pages", {}).values():
+        info = file.get("imageinfo", [{}])[0]
+        details = {key: value["value"] for key, value in info.get("extmetadata", {}).items()}
+        if "thumburl" in info and FREE_LICENSE.fullmatch(details.get("LicenseShortName", "")):
+          author = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", "", details.get("Artist", "unknown")))).strip()
+          files[file["title"]] = {
+            "title": file["title"], "url": info["thumburl"], "page": info["descriptionurl"], "author": author,
+            "license": details["LicenseShortName"]}
+      following = page.get("continue", {})
+      print(f"  search {number}: {len(files)} pictures", flush=True)
+      if not following:
+        break
+      time.sleep(0.5)
+  (RAW / "commons-page.json").unlink(missing_ok=True)
+  cache.write_text(json.dumps(list(files.values())))
+  return list(files.values())
+
+
+def german_cars(count: int) -> list[dict]:
+  """Pictures of cars in Germany. They have no labels, so the model to start from marks the plates: sure ones are
+  trained, uncertain ones ignored, and pictures without a sure one are left out."""
+  from .evaluate import Picture, predict_onnx
+
+  files, folder = _commons_files(count), RAW / "commons"
+  folder.mkdir(parents=True, exist_ok=True)
+
+  print(f"loading {len(files)} pictures of cars in Germany, one after the other", flush=True)
+  entries = []
+  for file in files:
+    path = folder / f"{hashlib.sha1(file['title'].encode()).hexdigest()[:16]}.jpg"
+    if not path.exists():
+      time.sleep(COMMONS_PAUSE)
+      try:
+        if not load_picture(file["url"], path):
+          continue
+      except TooManyRequests as error:
+        print(f"  {error}; going on with the {len(entries)} pictures so far, run `prepare` again later for more")
+        break
+    if cv2.imread(str(path)) is not None:
+      entries.append({"image": str(path), "source": "commons", "plates": [], "ignored": [], "file": file})
+  pictures = [Picture(entry, False) for entry in entries]
+  used = []
+  for entry, picture, found in zip(entries, pictures, predict_onnx(BASE_MODEL, pictures), strict=True):
+    for x1, y1, x2, y2, score in found.tolist():
+      box = [(x1 - picture.x) / picture.ratio, (y1 - picture.y) / picture.ratio,
+             (x2 - picture.x) / picture.ratio, (y2 - picture.y) / picture.ratio]
+      entry["plates" if score >= SURE else "ignored"].append(box)
+    if entry["plates"]:
+      used.append(entry)
+  CREDITS.parent.mkdir(exist_ok=True)
+  with CREDITS.open("w", newline="") as output:
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(["page", "author", "license"])
+    writer.writerows(sorted([entry["file"][key] for key in ("page", "author", "license")] for entry in used))
+  for entry in used:
+    del entry["file"]
+  print(f"  {len(used)} with a plate", flush=True)
+  return used
+
+
+def prepare(small: bool = False, cars: int = 0) -> None:
+  """`small` loads a few hundred pictures to try the training out, `cars` adds pictures of cars in Germany."""
   fetch(BASE_URL, BASE_MODEL)
+  german_crops()
   if small:
     counts = {"val": (300, 300)}
-    spanish: dict[str, list[dict]] = {}
+    more: dict[str, list[dict]] = {}
   else:
     counts = {"train": (12000, 8000), "val": (800, 800), "test": (1500, 1500)}
-    spanish = uc3m()
-  sets = {name: open_images(name, *count) + spanish.get(name, []) for name, count in counts.items()}
+    more = uc3m()
+    if cars:
+      more["train"] += german_cars(cars)
+  sets = {name: open_images(name, *count) + more.get(name, []) for name, count in counts.items()}
   if small:
     # Only to see that everything works: the training sees none of the pictures it is measured with.
     entries = sets["val"]

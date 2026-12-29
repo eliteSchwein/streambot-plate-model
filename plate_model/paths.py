@@ -7,6 +7,8 @@ SETS = ROOT / "data" / "sets"
 MODELS = ROOT / "models"
 RUNS = ROOT / "runs"
 BASE_MODEL = MODELS / "base.onnx"
+GERMAN_CROPS = RAW / "eu-crops"
+CREDITS = ROOT / "credits" / "commons.csv"
 
 
 def backend() -> Path:

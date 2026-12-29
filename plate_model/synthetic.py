@@ -1,4 +1,5 @@
 """Draws European license plates. They fill the gaps of the real pictures: very large ones and all countries."""
+import functools
 import math
 import random
 
@@ -6,14 +7,18 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-COUNTRIES = ["D", "F", "I", "E", "NL", "B", "A", "PL", "CZ", "P", "L", "DK", "S", "FIN", "SK", "H", "RO", "HR"]
+from .paths import GERMAN_CROPS
+
+COUNTRIES = ["D"] * 12 + ["F", "I", "E", "NL", "B", "A", "PL", "CZ", "P", "L", "DK", "S", "FIN", "SK", "H", "RO", "HR"]
 LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ"
 WHITE, YELLOW = (238, 238, 235), (245, 200, 30)
 
 
-def _text(choice: random.Random) -> list[str]:
+def _text(choice: random.Random, country: str) -> list[str]:
   letters = lambda count: "".join(choice.choices(LETTERS, k=count))  # noqa: E731
   digits = lambda count: "".join(choice.choices("0123456789", k=count))  # noqa: E731
+  if country == "D":
+    return [letters(choice.randint(1, 3)), f"{letters(choice.randint(1, 2))} {digits(choice.randint(1, 4))}"]
   return choice.choice([
     [letters(choice.randint(1, 3)), f"{letters(choice.randint(1, 2))} {digits(choice.randint(1, 4))}"],
     [f"{letters(2)}-{digits(3)}", letters(2)],
@@ -34,11 +39,26 @@ def _write(image: Image.Image, box: tuple[int, int, int, int], text: str, color:
   image.paste(color, box[:2], stencil)
 
 
+@functools.cache
+def real_crops(test: bool = False) -> list[np.ndarray]:
+  """Photos of real plates, most of them German. Every fifth one is only used to measure."""
+  files = sorted(path for path in GERMAN_CROPS.rglob("*") if path.suffix.lower() in (".jpg", ".jpeg", ".png"))
+  crops = []
+  for index, path in enumerate(files):
+    if (index % 5 == 0) != test:
+      continue
+    crop = cv2.imread(str(path))
+    crops.append(cv2.resize(crop, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
+                 if (ratio := 1040 / crop.shape[1]) < 1 else crop)
+  return crops
+
+
 def draw_plate(choice: random.Random) -> np.ndarray:
   """A plate from the front, BGR, 4 pixels per centimeter times ten: 1040x220 or 680x400."""
+  country = choice.choice(COUNTRIES)
   two_lines = choice.random() < 0.2
   width, height = (680, 400) if two_lines else (1040, 220)
-  background = YELLOW if choice.random() < 0.15 else WHITE
+  background = YELLOW if country != "D" and choice.random() < 0.25 else WHITE
   image = Image.new("RGB", (width, height), background)
   draw = ImageDraw.Draw(image)
   start = 24
@@ -49,12 +69,11 @@ def draw_plate(choice: random.Random) -> np.ndarray:
       angle = index * math.pi / 6
       x, y = strip / 2 + 26 * math.sin(angle), height * 0.3 + 26 * math.cos(angle)
       draw.ellipse((x - 4, y - 4, x + 4, y + 4), (255, 204, 0))
-    country = choice.choice(COUNTRIES)
     _write(image, (strip // 2 - 11 * len(country), int(height * 0.62), strip // 2 + 11 * len(country), int(height * 0.85)),
            country, (240, 240, 240))
     start += strip
-  color = choice.choice([(20, 20, 20)] * 5 + [(150, 25, 30), (20, 90, 40)])
-  parts = _text(choice)
+  color = choice.choice([(20, 20, 20)] * 8 + [(150, 25, 30), (20, 90, 40)])
+  parts = _text(choice, country)
   if two_lines:
     _write(image, (start + 20, 30, width - 60, 185), parts[0], color)
     _write(image, (start - 60 if start > 90 else start, 215, width - 40, 370), parts[1], color)
@@ -62,16 +81,21 @@ def draw_plate(choice: random.Random) -> np.ndarray:
     middle = start + int((width - start) * (0.2 + 0.5 * len(parts[0]) / len("".join(parts))))
     _write(image, (start, 34, middle - 45, height - 34), parts[0], color)
     _write(image, (middle + 45, 34, width - 24, height - 34), parts[1], color)
-    if choice.random() < 0.6:
+    if country == "D" or choice.random() < 0.3:
       for y, seal in ((70, (40, 130, 60)), (150, (170, 170, 180))):
         draw.ellipse((middle - 30, y - 30, middle + 30, y + 30), seal)
   draw.rectangle((0, 0, width - 1, height - 1), outline=(25, 25, 25), width=8)
   return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
 
-def paste_plate(image: np.ndarray, width: float, choice: random.Random) -> list[float] | None:
-  """Puts a plate of about this width in the picture, seen from an angle. Returns its box."""
-  plate = draw_plate(choice)
+def paste_plate(
+  image: np.ndarray, width: float, choice: random.Random, plate: np.ndarray | None = None,
+) -> list[float] | None:
+  """Puts a plate of about this width in the picture, seen from an angle: a photo of a real one, a drawn one, or
+  `plate`. Returns its box."""
+  if plate is None:
+    crops = real_crops()
+    plate = choice.choice(crops) if crops and choice.random() < 0.5 else draw_plate(choice)
   height, full = plate.shape[:2]
   scale = width / full
   rows, columns = image.shape[:2]

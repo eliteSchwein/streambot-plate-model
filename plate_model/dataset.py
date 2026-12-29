@@ -12,6 +12,7 @@ from .synthetic import paste_plate
 SIZE = 640
 FILL = 114
 SMALLEST, LARGEST = 14, 600
+MIN_CONTRAST = 4
 
 
 def letterbox(image: np.ndarray) -> tuple[np.ndarray, float, int, int]:
@@ -84,10 +85,17 @@ def _camera(image: np.ndarray, choice: random.Random, noise: np.random.Generator
   return image
 
 
+def _visible(canvas: np.ndarray, box: np.ndarray) -> bool:
+  """Whether the box still shows anything, apart from noise."""
+  x1, y1, x2, y2 = (max(0, int(value)) for value in box)
+  part = cv2.cvtColor(canvas[y1:y2 + 1, x1:x2 + 1], cv2.COLOR_BGR2GRAY)
+  return part.size > 0 and float(cv2.resize(part, (24, 6), interpolation=cv2.INTER_AREA).std()) >= MIN_CONTRAST
+
+
 class TrainingPictures(Dataset):
   """One epoch has as many pictures as the list. A third of them show no plate."""
 
-  def __init__(self, entries: list[dict], synthetic: float = 0.25) -> None:
+  def __init__(self, entries: list[dict], synthetic: float = 0.3) -> None:
     self.with_plates = [entry for entry in entries if entry["plates"]]
     self.empty = [entry for entry in entries if not entry["plates"] and not entry["ignored"]]
     self.count, self.synthetic, self.epoch = len(entries), synthetic, 0
@@ -133,6 +141,9 @@ class TrainingPictures(Dataset):
     inside = np.zeros((SIZE, SIZE), bool)
     inside[y:y + max(1, round(part.shape[0] * ratio)), x:x + max(1, round(part.shape[1] * ratio))] = True
     canvas[~inside] = FILL
+    # A plate that nobody can see would teach the model to find plates in every dark corner.
+    ignored += [box for box in plates if not _visible(canvas, box)]
+    plates = [box for box in plates if _visible(canvas, box)]
     empty = np.zeros((0, 4), np.float32)
     return (canvas, np.array(plates, np.float32) if plates else empty, np.array(ignored, np.float32) if ignored else empty)
 
